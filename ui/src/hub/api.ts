@@ -39,12 +39,6 @@ export function hubFailureText(failure: HubFailure, messages: { hub: { internal:
 
 type Fetch = typeof fetch;
 
-/** Called on every 401 except for the login itself: the session has ended. */
-let onUnauthorized: () => void = () => {};
-export function setUnauthorizedHandler(fn: () => void) {
-  onUnauthorized = fn;
-}
-
 export async function hubRequest<T>(path: string, init: RequestInit = {}, fetchFn: Fetch = fetch): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -52,7 +46,10 @@ export async function hubRequest<T>(path: string, init: RequestInit = {}, fetchF
   if (method !== "GET" && method !== "HEAD") headers[HUB_HEADER] = "1";
   let res: Response;
   try {
-    res = await fetchFn(`api/hub/v1/${path}`, { credentials: "same-origin", cache: "no-store", ...init, method, headers });
+    // A disconnected tab must eventually release shared reads. The machines
+    // endpoint may need several consecutive PBS requests for each group.
+    const signal = method === "GET" ? AbortSignal.timeout(path === "machines" ? 300_000 : 30_000) : undefined;
+    res = await fetchFn(`api/hub/v1/${path}`, { signal, credentials: "same-origin", cache: "no-store", ...init, method, headers });
   } catch (e) {
     throw new HubFailure(0, null, e instanceof Error ? e.message : String(e));
   }
@@ -67,9 +64,8 @@ export async function hubRequest<T>(path: string, init: RequestInit = {}, fetchF
     } catch {
       if (text.trim()) message = text.trim();
     }
-    const failure = new HubFailure(res.status, code, message);
-    if (res.status === 401 && path !== "session") onUnauthorized();
-    throw failure;
+    // A 401 ends the session; the store decides whether it was the current one (store.svelte.ts).
+    throw new HubFailure(res.status, code, message);
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();

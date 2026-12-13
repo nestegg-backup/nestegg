@@ -85,6 +85,10 @@ class AppState {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #pendingPoll: Promise<void> | null = null;
   #pollId = 0;
+  #historyId = 0;
+  #snapshotsId = 0;
+  #configId = 0;
+  #machinesId = 0;
   #started = false;
 
   get running(): boolean {
@@ -165,13 +169,15 @@ class AppState {
         s?.current_run?.id,
         ...(["pbs", "stick"] as const).flatMap((k) => [s?.targets?.[k]?.last_run?.id, s?.targets?.[k]?.current_run?.id]),
       ];
-      const changed = !before || JSON.stringify(ids(before)) !== JSON.stringify(ids(after)) || !!before.targets !== !!after.targets;
-      if (changed || this.running || wasRunning || wasOffline) void this.loadRuns();
+      const changed = !before || JSON.stringify(ids(before)) !== JSON.stringify(ids(after)) || !!before.targets !== !!after.targets ||
+        hasPbs(before) !== hasPbs(after) || hasStick(before) !== hasStick(after);
+      // Live progress comes from /status. The history shows completed runs.
+      if (changed || this.running !== wasRunning || wasOffline) void this.loadRuns();
       // A cancel request is over as soon as the run it was meant for is no longer active.
       if (this.cancel.state === "requested" && after.current_run?.id !== this.cancel.runId) this.cancel = { state: "idle" };
       if (!this.running && (this.cancel.state === "asking" || this.cancel.state === "error")) this.cancel = { state: "idle" };
       // Settings can change elsewhere (another tab, the terminal): keep them fresh.
-      if (!this.running || (wasOffline && this.config.state === "error")) void this.loadConfig();
+      if ((!this.running && before) || (wasOffline && this.config.state === "error")) void this.loadConfig();
       if (before && before.last_success?.id !== after.last_success?.id && this.snapshots.state !== "idle") {
         void this.loadSnapshots(true);
       }
@@ -191,21 +197,24 @@ class AppState {
   }
 
   async loadRuns() {
+    const id = ++this.#historyId;
     const s = this.status;
     // A daemon with targets has a history per target; an older one (or none known yet) has /runs.
     const primary: Target | null = s?.targets ? primaryTarget(s) : null;
     const both = !!s && hasPbs(s) && hasStick(s);
     await Promise.all([
-      this.#load("runs", () => (primary ? api.targetRuns(primary) : api.runs())),
-      both ? this.#load("stickRuns", () => api.targetRuns("stick")) : Promise.resolve(),
+      this.#load(id, "runs", () => (primary ? api.targetRuns(primary) : api.runs())),
+      both ? this.#load(id, "stickRuns", () => api.targetRuns("stick")) : Promise.resolve(),
     ]);
   }
 
-  async #load(key: "runs" | "stickRuns", fetch: () => Promise<Run[]>) {
+  async #load(id: number, key: "runs" | "stickRuns", fetch: () => Promise<Run[]>) {
     if (this[key].state !== "ok") this[key] = { ...this[key], state: "loading", error: null };
     try {
-      this[key] = { state: "ok", value: await fetch(), error: null };
+      const value = await fetch();
+      if (id === this.#historyId) this[key] = { state: "ok", value, error: null };
     } catch (e) {
+      if (id !== this.#historyId) return;
       // Keep a list loaded earlier (it stays correct up to its age); only a
       // never-loaded list becomes an error state.
       if (this[key].state !== "ok") this[key] = { state: "error", value: [], error: asFailure(e) };
@@ -220,10 +229,13 @@ class AppState {
   }
 
   async loadConfig() {
+    const id = ++this.#configId;
     if (this.config.state !== "ok") this.config = { ...this.config, state: "loading", error: null };
     try {
-      this.config = { state: "ok", value: await api.config(), error: null };
+      const value = await api.config();
+      if (id === this.#configId) this.config = { state: "ok", value, error: null };
     } catch (e) {
+      if (id !== this.#configId) return;
       if (this.config.state !== "ok") this.config = { state: "error", value: null, error: asFailure(e) };
     }
   }
@@ -236,6 +248,7 @@ class AppState {
   async saveSettings(change: SettingsChange): Promise<ConfigView> {
     try {
       const config = await api.updateConfig(change);
+      this.#configId++;
       this.config = { state: "ok", value: config, error: null };
       void this.poll();
       return config;
@@ -251,10 +264,14 @@ class AppState {
   }
 
   async loadMachines() {
+    const id = ++this.#machinesId;
     try {
-      this.machines = await optional(api.machines());
+      const machines = await optional(api.machines());
+      if (id !== this.#machinesId) return;
+      this.machines = machines;
       this.machinesError = null;
     } catch (e) {
+      if (id !== this.#machinesId) return;
       // Shown as a note in the list; never breaks the page of this PC.
       this.machinesError = asFailure(e);
     }
@@ -263,12 +280,15 @@ class AppState {
   async loadSnapshots(force = false) {
     // Only automatically once; after an error the user retries explicitly.
     if (!force && this.snapshots.state !== "idle") return;
+    const id = ++this.#snapshotsId;
     this.snapshots = { state: "loading", list: this.snapshots.list, error: null };
     try {
       const list = await api.snapshots();
+      if (id !== this.#snapshotsId) return;
       list.sort((a, b) => b.time.localeCompare(a.time));
       this.snapshots = { state: "ok", list, error: null };
     } catch (e) {
+      if (id !== this.#snapshotsId) return;
       this.snapshots = { state: "error", list: [], error: asFailure(e) };
     }
   }

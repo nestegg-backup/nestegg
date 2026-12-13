@@ -162,6 +162,7 @@ class RestoreState {
   /** The last poll of the job failed: its current state is unknown. */
   jobUnknown = $state(false);
   jobSelection = $state<Selection[]>([]);
+  #checking: Restore | null = null;
   #poll: ReturnType<typeof setTimeout> | null = null;
 
   snapshot(list: Snapshot[]): Snapshot | null {
@@ -380,16 +381,20 @@ class RestoreState {
   watch(delay = 1_500) {
     if (this.#poll) clearTimeout(this.#poll);
     const job = this.job;
-    if (!job || job.state !== "running") return;
+    if (!job || job.state !== "running" || this.#checking === job) return;
     this.#poll = setTimeout(async () => {
+      this.#checking = job;
       try {
         const updated = await api.restore(job.id, this.jobSource, job.stick_uuid);
-        if (this.job?.id !== job.id) return;
+        if (this.job !== job) return;
         this.job = updated;
         this.jobUnknown = false;
       } catch {
+        if (this.job !== job) return;
         // Keep the last known state, but say that it is unknown now, and try again.
         this.jobUnknown = true;
+      } finally {
+        if (this.#checking === job) this.#checking = null;
       }
       this.watch();
     }, delay);

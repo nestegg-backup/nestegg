@@ -137,7 +137,7 @@ export const api = {
     ), source, uuid).entries,
   startRestore: async (body: RestoreRequest) =>
     verifySource(await request<Restore>("restores", { method: "POST", body: JSON.stringify(body) }), body.target ?? "pbs", body.stick_uuid),
-  restore: async (id: string, source: Target = "pbs", uuid?: string | null) => verifySource(await request<Restore>(`restores/${q(id)}`), source, uuid),
+  restore: async (id: string, source: Target = "pbs", uuid?: string | null) => verifySource(await request<Restore>(`restores/${q(id)}`, { signal: AbortSignal.timeout(15_000) }), source, uuid),
   config: () => request<ConfigView>("config"),
   /**
    * Change settings (only the given fields); resolves to the new configuration.

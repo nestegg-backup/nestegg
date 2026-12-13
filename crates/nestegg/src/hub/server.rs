@@ -37,7 +37,28 @@ struct Hub {
     login_slots: Arc<tokio::sync::Semaphore>,
     provisioning: Arc<tokio::sync::Mutex<()>>,
     downloads: Arc<tokio::sync::Semaphore>,
+    overview: Arc<Overview>,
 }
+
+type OverviewRead = tokio::sync::OnceCell<std::result::Result<bool, Error>>;
+
+/// Only overlapping requests share a PBS read. A later refresh always reads again.
+/// Dropping the initializer (e.g. a disconnected tab) allows another waiter to retry.
+#[derive(Default)]
+struct Overview(Mutex<std::sync::Weak<OverviewRead>>);
+
+impl Overview {
+    fn pending(&self) -> Arc<OverviewRead> {
+        let mut current = self.0.lock().unwrap();
+        if let Some(read) = current.upgrade().filter(|read| !read.initialized()) {
+            return read;
+        }
+        let read = Arc::new(tokio::sync::OnceCell::new());
+        *current = Arc::downgrade(&read);
+        read
+    }
+}
+
 #[derive(Default)]
 struct Auth {
     sessions: HashMap<String, Session>,
@@ -82,7 +103,7 @@ impl Auth {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Error(StatusCode, &'static str, String);
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,6 +186,7 @@ pub async fn serve(config: Config) -> Result<()> {
         login_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         provisioning: Arc::default(),
         downloads: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS)),
+        overview: Arc::default(),
     };
     let app = Router::new().fallback(handle).with_state(hub);
     loop {
@@ -410,13 +432,14 @@ async fn api(
         }
         (Method::GET|Method::HEAD,"/machines") => {
             drop(t);
-            let groups = match login(&hub.config).await {
-                Ok(client) => client.overview().await.ok(),
-                Err(_) => None,
-            };
-            let reachable = groups.is_some();
-            let mut t = Transaction::open_bounded(&hub.config.state_dir).map_err(internal)?;
-            if let Some(groups) = groups { t.state.pbs_groups = groups; t.state.pbs_read_at = Some(state::now()); t.save().map_err(internal)?; eprintln!("hub PBS overview refreshed"); }
+            let read = hub.overview.pending();
+            // Leave time to return the cached overview before the browser deadline.
+            let reachable = read.get_or_init(|| async {
+                tokio::time::timeout(Duration::from_secs(240), refresh_overview(&hub.config))
+                    .await.unwrap_or(Ok(false))
+            }).await.clone()?;
+            // Each caller sees current registrations, even after a concurrent removal.
+            let t = Transaction::open_bounded(&hub.config.state_dir).map_err(internal)?;
             Ok(Json(machines(&t.state,reachable)).into_response())
         }
         (Method::DELETE,p) if p.starts_with("/machines/") => remove(&hub,t,p.trim_start_matches("/machines/")).await,
@@ -431,6 +454,21 @@ async fn api(
         }
         _ => Err(error(StatusCode::NOT_FOUND,"not_found","Unknown endpoint")),
     }
+}
+
+async fn refresh_overview(config: &Config) -> std::result::Result<bool, Error> {
+    let Ok(client) = login(config).await else {
+        return Ok(false);
+    };
+    let Ok(groups) = client.overview().await else {
+        return Ok(false);
+    };
+    let mut t = Transaction::open_bounded(&config.state_dir).map_err(internal)?;
+    t.state.pbs_groups = groups;
+    t.state.pbs_read_at = Some(state::now());
+    t.save().map_err(internal)?;
+    eprintln!("hub PBS overview refreshed");
+    Ok(true)
 }
 
 pub(super) fn create_code(
@@ -810,6 +848,36 @@ fn static_file(hub: &Hub, path: &str) -> std::result::Result<Response, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn concurrent_overviews_share_only_the_pending_read() {
+        let overview = Overview::default();
+        let first = overview.pending();
+        let second = overview.pending();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(
+            !first
+                .get_or_init(|| async { Ok(false) })
+                .await
+                .clone()
+                .unwrap()
+        );
+        assert!(
+            !second
+                .get_or_init(|| async { Ok(true) })
+                .await
+                .clone()
+                .unwrap()
+        );
+        let retry = overview.pending();
+        assert!(
+            retry
+                .get_or_init(|| async { Ok(true) })
+                .await
+                .clone()
+                .unwrap()
+        );
+    }
+
     #[test]
     fn join_budget_leaves_response_delivery_time() {
         assert!(JOIN_TIMEOUT + Duration::from_secs(30) < crate::pinned::REQUEST_TIMEOUT);
@@ -923,6 +991,7 @@ mod api_tests {
                 login_slots: Arc::new(tokio::sync::Semaphore::new(4)),
                 provisioning: Arc::default(),
                 downloads: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS)),
+                overview: Arc::default(),
             },
         )
     }

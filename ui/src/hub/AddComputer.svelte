@@ -104,10 +104,10 @@
       if (fail.unauthorized) return;
       if (fail.code === "master_key_unproven") {
         view = { kind: "master" };
-        void hub.loadHub();
+        void hub.loadHub(true);
       } else if (fail.code === "no_package") {
         view = { kind: "package" };
-        void hub.loadHub();
+        void hub.loadHub(true);
       } else {
         view = { kind: "form" };
         problem = fail.status === 0 ? d.offline : d.failed(hubFailureText(fail, t));
@@ -118,7 +118,8 @@
   async function recheck() {
     if (checking) return;
     checking = true;
-    const h = await hub.loadHub();
+    // The administrator ran the command just now: an answer from before it does not count.
+    const h = await hub.loadHub(true);
     checking = false;
     view = preflight(h);
     if (view.kind === "form") await focusFirst("input");

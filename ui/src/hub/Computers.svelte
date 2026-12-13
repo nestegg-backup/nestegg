@@ -24,7 +24,7 @@
       </h2>
       <p class="lead-text">{ov.text}</p>
     {:else if hub.machinesError}
-      <LoadError text={t.hub.load.machinesFailed} onretry={() => hub.refresh()} />
+      <LoadError text={t.hub.load.machinesFailed} onretry={() => hub.refresh(true)} />
     {:else}
       <p class="lead-text" role="status">{t.hub.loading}</p>
     {/if}
@@ -65,7 +65,7 @@
       {:else if data}
         <p class="empty">{t.hub.list.empty}</p>
       {:else if hub.machinesError}
-        <LoadError text={t.hub.load.machinesFailed} onretry={() => hub.refresh()} />
+        <LoadError text={t.hub.load.machinesFailed} onretry={() => hub.refresh(true)} />
       {:else}
         <p class="empty">{t.hub.loading}</p>
       {/if}
