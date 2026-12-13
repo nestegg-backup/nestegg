@@ -2,6 +2,7 @@
 // cancelling what cannot be cancelled is a 404, and an unreachable backup server is a normal 200 answer.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { World } from "../mock/world";
+import { api, ApiFailure } from "../src/lib/api";
 import { app } from "../src/lib/store.svelte";
 
 function serve(w: World) {
@@ -19,6 +20,80 @@ afterEach(() => {
   app.status = null;
   app.cancel = { state: "idle" };
   app.pbsCheck = { state: "idle" };
+});
+
+describe("overlapping status requests", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    app.fatal = null;
+  });
+
+  function holdNextStatus() {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const request = api.status();
+    vi.spyOn(api, "status").mockImplementationOnce(async () => {
+      await hold;
+      return request;
+    });
+    return release;
+  }
+
+  it("keeps the running backup and its single timer when a pre-start reply arrives late", async () => {
+    vi.useFakeTimers();
+    serve(new World("ok", "full"));
+    const release = holdNextStatus();
+    const older = app.poll();
+    expect(app.pollIfIdle()).toBe(older);
+    await app.startRun();
+    expect(app.running).toBe(true);
+    const contact = app.lastContact;
+    release();
+    await older;
+    expect(app.running).toBe(true);
+    expect(app.lastContact).toBe(contact);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("awaits the newest status even when the older reply arrives first", async () => {
+    vi.useFakeTimers();
+    serve(new World("ok", "full"));
+    const first = app.poll();
+    const release = holdNextStatus();
+    const newer = app.poll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.status).toBeNull();
+    expect(app.pollIfIdle()).toBe(newer);
+    release();
+    await first;
+    expect(app.status).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("ignores a late failure after recovery and a late success after session expiry", async () => {
+    vi.useFakeTimers();
+    serve(new World("running", "full"));
+    let fail!: () => void;
+    const status = vi.spyOn(api, "status").mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject(new Error("old connection"));
+    }));
+    const older = app.poll();
+    await app.poll();
+    fail();
+    await older;
+    expect(app.fatal).toBeNull();
+    expect(vi.getTimerCount()).toBe(1);
+
+    const release = holdNextStatus();
+    const late = app.poll();
+    status.mockRejectedValueOnce(new ApiFailure("unauthorized", 401, null, "session ended"));
+    await app.poll();
+    release();
+    await late;
+    expect(app.fatal?.kind).toBe("unauthorized");
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("cancel", () => {

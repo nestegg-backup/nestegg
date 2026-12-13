@@ -83,6 +83,8 @@ class AppState {
   stickStartError = $state<{ kind: "conflict" | "other"; message: string } | null>(null);
 
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #pendingPoll: Promise<void> | null = null;
+  #pollId = 0;
   #started = false;
 
   get running(): boolean {
@@ -124,19 +126,34 @@ class AppState {
     });
   }
 
-  async poll() {
+  /** A periodic stick check must not keep superseding a slow status request. */
+  pollIfIdle() {
+    return this.#pendingPoll ?? this.poll();
+  }
+
+  poll() {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    this.#pendingPoll = this.#refreshStatus(++this.#pollId);
+    return this.#pendingPoll;
+  }
+
+  async #refreshStatus(id: number): Promise<void> {
     const before = this.status;
     const wasRunning = this.running;
     const wasOffline = !!this.fatal;
     try {
-      this.status = await api.status();
+      const status = await api.status();
+      // Actions need a fresh response. Their callers also wait for any newer poll.
+      if (id !== this.#pollId) return this.#pendingPoll ?? undefined;
+      this.status = status;
       this.fatal = null;
       this.lastContact = new Date();
     } catch (e) {
+      if (id !== this.#pollId) return this.#pendingPoll ?? undefined;
       this.fatal = asFailure(e);
     }
+    this.#pendingPoll = null;
     this.now = new Date();
     const after = this.status;
     if (!this.fatal && after) {
