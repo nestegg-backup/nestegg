@@ -5,7 +5,7 @@ import de from "../src/i18n/de";
 import en from "../src/i18n/en";
 import { createFormatter } from "../src/lib/format";
 import { machineSummary } from "../src/lib/text";
-import { HUB_HEADER, HubFailure, hubFailureText, hubRequest, setUnauthorizedHandler } from "../src/hub/api";
+import { HUB_HEADER, HubFailure, hubFailureText, hubRequest } from "../src/hub/api";
 import {
   asMachine,
   hubKind,
@@ -148,15 +148,9 @@ describe("hub: API client", () => {
     expect(fetchFn.mock.calls[0]![1]!.credentials).toBe("same-origin");
   });
 
-  it("a 401 ends the session, except for the login itself", async () => {
-    const ended = vi.fn();
-    setUnauthorizedHandler(ended);
+  it("a 401 is reported with its code; the store decides which session it ends", async () => {
     const fetchFn = async () => ok(401, JSON.stringify({ code: "unauthorized", message: "no" }));
-    await expect(hubRequest("machines", {}, fetchFn as typeof fetch)).rejects.toMatchObject({ status: 401, code: "unauthorized" });
-    expect(ended).toHaveBeenCalledTimes(1);
-    await expect(hubRequest("session", { method: "POST", body: "{}" }, fetchFn as typeof fetch)).rejects.toBeInstanceOf(HubFailure);
-    expect(ended).toHaveBeenCalledTimes(1);
-    setUnauthorizedHandler(() => {});
+    await expect(hubRequest("machines", {}, fetchFn as typeof fetch)).rejects.toMatchObject({ status: 401, code: "unauthorized", unauthorized: true });
   });
 
   it("no answer at all is status 0; 204 resolves", async () => {

@@ -66,7 +66,7 @@
     <dd>{h.version}</dd>
   </dl>
 {:else if hub.hubError && !hub.hubError.unauthorized}
-  <LoadError text={k.loadFailed} onretry={() => hub.loadHub()} />
+  <LoadError text={k.loadFailed} onretry={() => hub.loadHub(true)} />
 {:else}
   <p class="muted" role="status">{t.hub.loading}</p>
 {/if}
