@@ -38,7 +38,7 @@
   // Waiting for the stick: notice it soon after it is plugged in, not only at the next regular status poll.
   $effect(() => {
     if (restore.source !== "stick" || plugged !== false) return;
-    const timer = setInterval(() => void app.poll(), 5_000);
+    const timer = setInterval(() => void app.pollIfIdle(), 5_000);
     return () => clearInterval(timer);
   });
 
