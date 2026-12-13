@@ -11,4 +11,6 @@ Only the newest request may update the local dashboard, report a connection
 error, refresh related views or schedule another poll. Actions such as starting
 or cancelling a run still request fresh data immediately. A periodic check for
 a missing stick shares an outstanding poll so a slow reply can finish even
-when it takes longer than the check interval. Backup commands are unchanged.
+when it takes longer than the check interval. The local status request times
+out after 15 seconds (three stick checks) so a stalled read cannot prevent
+the next attempt. Backup commands are unchanged.

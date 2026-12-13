@@ -110,7 +110,8 @@ async function snapshotSource(source: Target = "pbs", uuid?: string | null) {
 
 export const api = {
   health: () => request<HealthInfo>("health"),
-  status: () => request<Status>("status"),
+  // Stick detection shares a pending status request. Let polling recover if it stalls.
+  status: () => request<Status>("status", { signal: AbortSignal.timeout(15_000) }),
   runs: (limit = 200) => request<{ runs: Run[] }>(`runs?limit=${limit}`).then((r) => r.runs),
   run: (id: string) => request<RunDetail>(`runs/${q(id)}`),
   /** All configured targets (the stick first, then the backup server). */
