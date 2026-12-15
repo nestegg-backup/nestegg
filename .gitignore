@@ -29,6 +29,7 @@ state/
 
 # Agent tooling (local only)
 .claude/settings.local.json
+/.claude/worktrees/
 /target/
 /ui/dist/
 /ui/node_modules/
