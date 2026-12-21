@@ -931,6 +931,17 @@ fn stick_pipeline(
     result
 }
 
+/// Time of the newest snapshot the recorded runs put on the server. A run that
+/// failed its read-back stored one too, so the last success alone is not enough.
+fn newest_snapshot_epoch(state: &crate::state::State) -> Option<i64> {
+    [&state.last_run, &state.last_success]
+        .into_iter()
+        .flatten()
+        .filter_map(|run| run.snapshot.as_deref())
+        .filter_map(crate::client::snapshot_epoch)
+        .max()
+}
+
 fn pipeline(
     paths: &Paths,
     config: &Config,
@@ -1253,11 +1264,7 @@ fn pipeline(
     let backup_id = config.effective_backup_id();
     // The PBS rejects a snapshot that is not newer than the previous one
     // (second precision); wait if the last backup was in this second.
-    let previous = state
-        .last_success
-        .as_ref()
-        .and_then(|r| r.snapshot.as_deref())
-        .and_then(crate::client::snapshot_epoch);
+    let previous = newest_snapshot_epoch(&state);
     let mut backup_time = Utc::now().timestamp();
     if let Some(prev) = previous {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -1824,6 +1831,38 @@ pub fn parse_report(notes: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_snapshot_counts_a_run_that_failed_after_the_upload() {
+        let run = |state, snapshot: Option<&str>| {
+            let mut run = Run::new(Trigger::Manual, Utc::now());
+            run.state = state;
+            run.snapshot = snapshot.map(String::from);
+            Some(run)
+        };
+        let older = "host/pc/2026-12-21T22:08:52Z";
+        let newer = "host/pc/2026-12-21T22:08:54Z";
+        let mut state = crate::state::State {
+            last_success: run(RunState::Succeeded, Some(older)),
+            ..Default::default()
+        };
+        assert_eq!(
+            newest_snapshot_epoch(&state),
+            crate::client::snapshot_epoch(older)
+        );
+        state.last_run = run(RunState::Failed, Some(newer));
+        assert_eq!(
+            newest_snapshot_epoch(&state),
+            crate::client::snapshot_epoch(newer)
+        );
+        // Failed before anything was stored: the last success still counts.
+        state.last_run = run(RunState::Failed, None);
+        assert_eq!(
+            newest_snapshot_epoch(&state),
+            crate::client::snapshot_epoch(older)
+        );
+        assert_eq!(newest_snapshot_epoch(&Default::default()), None);
+    }
 
     #[test]
     fn transferred_is_unknown_when_any_archive_lacks_it() {
