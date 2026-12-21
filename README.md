@@ -23,8 +23,13 @@ What it does:
   its own state instead of a generic failure
 - client-side encryption by default; backups only start once you have
   shown that you hold a copy of the key (file on a USB stick or paper key)
-- every backup is read back from the server after the upload, and a backup
-  that had to leave something out is shown as incomplete, not as fine
+- every backup is checked after the upload: all archives must be on the
+  server (encrypted), and the backup's metadata and package inventory are
+  read back and compared; the data itself is checked by the server's own
+  verify jobs. A backup that had to leave something out is shown as
+  incomplete, not as fine
+- unchanged files are not read again: each run compares file metadata with
+  the previous backup (`change_detection_mode = "metadata"`)
 - a desktop notification (and optionally your own command, e.g. for a push
   message) when backups fail or have not happened for too long
 - home directories, system configuration and a package inventory for a quick

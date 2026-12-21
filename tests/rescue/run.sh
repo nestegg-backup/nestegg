@@ -107,7 +107,7 @@ check "source DMI identity recorded" grep -q '"system_uuid": "12345678-1234-4321
 check "layout recorded" grep -q '"bootloader": "grub"' "$work/source-console.log"
 snaps="$(docker exec -e PBS_PASSWORD="$admin_pw" -e PBS_FINGERPRINT="$fp" "$pbs" \
   proxmox-backup-client snapshot list --ns desktops --repository admin@pbs@127.0.0.1:store1 --output-format json)"
-check "snapshot contains system.pxar" grep -q 'system.pxar' <<<"$snaps"
+check "snapshot contains the system archive (system.pxar or split system.mpxar)" grep -Eq 'system\.m?pxar' <<<"$snaps"
 stop_on_failure
 # Path of the real (encrypted) backup, e.g. host/e2e-src/2026-11-09T20:54:47Z.
 real_snap="$(python3 -c 'import json, sys, datetime

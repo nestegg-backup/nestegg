@@ -172,7 +172,10 @@ snapshot="$(sed -n 's/.*"snapshot": "\([^"]*\)".*/\1/p' <<<"$snaps" | head -1)"
 admin_list="$(docker exec -e PBS_PASSWORD="$admin_pw" -e PBS_FINGERPRINT="$fp" "$pbs" \
   proxmox-backup-client snapshot list --ns desktops --repository admin@pbs@127.0.0.1:store1 --output-format json)"
 check "PBS stores archives encrypted" grep -q '"crypt-mode":"encrypt"' <<<"$admin_list"
-check "inventory archive uploaded" grep -q 'inventory.pxar' <<<"$admin_list"
+check "inventory archive uploaded" grep -Eq 'inventory\.m?pxar' <<<"$admin_list"
+# Default change detection is metadata (decision 0038): archives are stored split.
+check "home archive stored split: metadata part" grep -q 'home.mpxar.didx' <<<"$admin_list"
+check "home archive stored split: payload part" grep -q 'home.ppxar.didx' <<<"$admin_list"
 
 echo "== restore"
 on_client nestegg restore "$snapshot" home.pxar /root/restore-home >/dev/null 2>&1
@@ -338,8 +341,11 @@ case "$DOUBLE:$1:$2:$3" in
     # The server hands out the blob of an older snapshot.
     shift 2; exec "$real" restore "$STALE_FROM" "$@" ;;
   missing:snapshot:files:*)
-    # The listing lacks home.pxar.
-    "$real" "$@" | sed "s/home\.pxar\.didx/gone.pxar.didx/g"; exit "${PIPESTATUS[0]}" ;;
+    # The listing lacks home.pxar (both parts of the split archive).
+    "$real" "$@" | sed -E "s/home\.(m|p)?pxar\.didx/gone.\1pxar.didx/g"; exit "${PIPESTATUS[0]}" ;;
+  halfmissing:snapshot:files:*)
+    # The listing lacks the data part of the split home archive.
+    "$real" "$@" | sed "s/home\.ppxar\.didx/gone.ppxar.didx/g"; exit "${PIPESTATUS[0]}" ;;
   down:restore:*)
     echo "Error: error trying to connect: tcp connect error: Connection refused (os error 111)" >&2
     exit 255 ;;
@@ -359,6 +365,8 @@ check "stale metadata: run not verified" bash -c "docker exec $client nestegg hi
 check "stale metadata: health failing" bash -c "docker exec $client nestegg status --json | grep -q '\"health\": \"failing\"'"
 check "missing archive on the server fails the run" \
   fails_with 1 'home\.pxar is missing' run_with_double missing
+check "half of a split archive missing fails the run" \
+  fails_with 1 'home\.pxar is incomplete: home\.ppxar is missing' run_with_double halfmissing
 check "server gone during the check fails the run" \
   fails_with 1 'could not be read back from the server' run_with_double down
 check "server gone during the check: verification_failed, not pbs_unreachable" \

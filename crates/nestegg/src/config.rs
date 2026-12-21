@@ -326,6 +326,12 @@ impl ChangeDetectionMode {
     }
 }
 
+/// Mode used when the configuration does not name one. `metadata` compares
+/// each file's metadata with the previous snapshot and reuses the data of
+/// unchanged files instead of reading them again; the client's own default
+/// (`legacy`) reads every file on every run.
+pub const DEFAULT_CHANGE_DETECTION_MODE: ChangeDetectionMode = ChangeDetectionMode::Metadata;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BackupConfig {
@@ -351,6 +357,8 @@ pub struct BackupConfig {
     /// on the system file systems become part of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub system: bool,
+    /// How the client finds unchanged files. Unset means
+    /// [`DEFAULT_CHANGE_DETECTION_MODE`]; see [`BackupConfig::change_detection`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_detection_mode: Option<ChangeDetectionMode>,
     /// Upload rate limit, e.g. `10MiB` (passed to `--rate`).
@@ -375,6 +383,14 @@ impl Default for BackupConfig {
             rate_limit: None,
             keep_runs: default_keep_runs(),
         }
+    }
+}
+
+impl BackupConfig {
+    /// The mode passed to the client: the configured one, else the default.
+    pub fn change_detection(&self) -> ChangeDetectionMode {
+        self.change_detection_mode
+            .unwrap_or(DEFAULT_CHANGE_DETECTION_MODE)
     }
 }
 
@@ -693,6 +709,23 @@ auth_id = "backup@pbs!desktop"
         assert_eq!(
             c.repository(),
             "backup@pbs!desktop@pbs.example.com:8007:backups"
+        );
+    }
+
+    #[test]
+    fn change_detection_defaults_to_metadata_and_keeps_an_explicit_mode() {
+        let c = Config::parse(MINIMAL).unwrap();
+        assert_eq!(c.backup.change_detection_mode, None);
+        assert_eq!(c.backup.change_detection(), ChangeDetectionMode::Metadata);
+        // An unset mode is not written back: the default can change with nestegg.
+        assert!(!c.to_toml().unwrap().contains("change_detection_mode"));
+        let legacy = Config::parse(&format!(
+            "{MINIMAL}\n[backup]\nchange_detection_mode = \"legacy\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            legacy.backup.change_detection(),
+            ChangeDetectionMode::Legacy
         );
     }
 

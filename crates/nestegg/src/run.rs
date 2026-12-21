@@ -1295,7 +1295,10 @@ fn pipeline(
         excludes: config.backup.excludes.clone(),
         include_dev: config.backup.include_dev.clone(),
         encrypt: config.backup.encryption,
-        change_detection_mode: config.backup.change_detection_mode,
+        // `legacy` is the client's own default: no flag, so it also works
+        // with clients that predate the option.
+        change_detection_mode: Some(config.backup.change_detection())
+            .filter(|m| *m != crate::config::ChangeDetectionMode::Legacy),
         rate_limit: config.backup.rate_limit.clone(),
         metadata: Some(meta_file.path.clone()),
     };
@@ -1389,11 +1392,7 @@ fn pipeline(
         .map(|a| ArchiveInfo {
             name: a.file_name(),
             source: a.path.display().to_string(),
-            size_bytes: outcome
-                .archives
-                .iter()
-                .find(|s| s.name == a.file_name())
-                .and_then(|s| s.total_bytes),
+            size_bytes: crate::client::archive_total_bytes(&outcome.archives, &a.file_name()),
         })
         .collect();
     let uploaded: u64 = outcome
