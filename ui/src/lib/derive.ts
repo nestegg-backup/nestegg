@@ -518,9 +518,18 @@ export function scheduleHours(config: ConfigView | null | undefined, status: Sta
   );
 }
 
-/** Archive file names of a snapshot (`home.pxar.didx`) to restorable archives (`home.pxar`). */
+/**
+ * Archive file names of a snapshot (`home.pxar.didx`) to restorable archives (`home.pxar`).
+ * A split archive (`metadata` change detection, decision 0038) is stored as
+ * `home.mpxar.didx` + `home.ppxar.didx` and restored as `home.pxar`.
+ */
 export function restorableArchives(files: string[] | undefined): string[] {
-  return (files ?? []).filter((a) => a.endsWith(".pxar.didx")).map((a) => a.slice(0, -".didx".length));
+  const out: string[] = [];
+  for (const file of files ?? []) {
+    const m = /^(.+)\.m?pxar\.didx$/.exec(file);
+    if (m && !out.includes(`${m[1]}.pxar`)) out.push(`${m[1]}.pxar`);
+  }
+  return out;
 }
 
 export function isInventoryArchive(archive: string): boolean {

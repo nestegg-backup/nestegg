@@ -195,4 +195,29 @@ describe("other computers (GET /machines)", () => {
     expect(app.machinesError).toBeNull();
     expect(app.machines).toBeFalsy();
   });
+
+  it("a hidden tab does not ask for the list; in front, only an outdated list is asked for again", async () => {
+    const calls: string[] = [];
+    const w = new World("ok", "full");
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const path = new URL(url, "http://localhost/").pathname.replace(/^\/api\/v1/, "");
+      calls.push(path);
+      const r = w.handle(init?.method ?? "GET", path, new URLSearchParams(), null);
+      return new Response(JSON.stringify(r.body), { status: r.status });
+    });
+    const doc = { visibilityState: "hidden" };
+    vi.stubGlobal("document", doc);
+
+    await app.loadMachines();
+    const later = Date.now() + 11 * 60_000;
+    calls.length = 0;
+    await app.refreshMachinesIfDue(later);
+    expect(calls).toEqual([]);
+
+    doc.visibilityState = "visible";
+    await app.refreshMachinesIfDue(Date.now() + 60_000);
+    expect(calls).toEqual([]);
+    await app.refreshMachinesIfDue(later);
+    expect(calls).toEqual(["/machines"]);
+  });
 });

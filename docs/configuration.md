@@ -303,7 +303,7 @@ enabled = true                  # false: keep the MAC, but do not wake
 encryption = true               # client-side encryption (recommended)
 inventory = true                # package lists, enabled units, disk layout
 system = true                   # whole system as system.pxar (rescue stick)
-# change_detection_mode = "metadata"   # legacy (default) | data | metadata
+# change_detection_mode = "metadata"   # metadata (default) | data | legacy
 # rate_limit = "20MiB"
 keep_runs = 200                 # local run history
 include_dev = []                # extra mount points, e.g. ["/boot/efi"]
@@ -366,13 +366,26 @@ Notes:
   compares them with what was uploaded. A mismatch, or a server that stops
   answering during the check, fails the run (`verification_failed`).
   Snapshots that the server's own verification jobs marked as failed are
-  listed by `nestegg status` ("Server check").
+  listed by `nestegg status` ("Server check"). The data archives themselves
+  are not read back (that would double the run time): their chunks are only
+  checked by a verify job on the server. Create one on the PBS, for example
+  `proxmox-backup-manager verify-job create desktops --store <datastore>
+  --schedule daily --ignore-verified true --outdated-after 30`, or in the
+  PBS web interface under Datastore → Verify Jobs.
 - **Unmounted disks fail the run.** If `/etc/fstab` lists a file system at or
   below a source (without `noauto`) and it is not mounted, the run fails
   instead of backing up the empty mount point. `require_mount = true` makes
   the source itself mandatory as a mount point, also without an fstab entry.
   Separate file systems mounted below a source that are not backed up (no
   own source, not in `include_dev`) are reported as warnings.
+- **Unchanged files are not read again.** Without a setting nestegg passes
+  `--change-detection-mode metadata`: the client compares each file's
+  metadata with the previous snapshot and reuses the data of unchanged files.
+  Archives are then stored split (`home.mpxar` + `home.ppxar`); restores
+  still name them `home.pxar`. The first run after switching reads
+  everything once. The mode needs `proxmox-backup-client` 3.2.5 or newer
+  (the trixie repository above has 4.x). `legacy` (read every file on every
+  run, no flag passed) and `data` stay available ([decision 0038](decisions/0038-metadata-change-detection-by-default.md)).
 - **Excludes** use the `proxmox-backup-client --exclude` syntax
   (gitignore-like). Excluded directories are not read at all.
 - **Schedule:** the timer checks hourly; a backup runs when the last success

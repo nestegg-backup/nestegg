@@ -24,6 +24,11 @@ const POLL_IDLE_MS = 30_000;
 const POLL_OFFLINE_MS = 5_000;
 const MACHINES_MS = 10 * 60_000;
 
+/** A hidden tab asks nothing that reaches the backup server (it may be asleep). */
+function hidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
 function asFailure(e: unknown): ApiFailure {
   return e instanceof ApiFailure ? e : new ApiFailure("other", 0, null, e instanceof Error ? e.message : String(e));
 }
@@ -90,6 +95,8 @@ class AppState {
   #configId = 0;
   #machinesId = 0;
   #started = false;
+  /** When the list of other computers was last asked for (ms since epoch, 0 = never). */
+  #machinesAt = 0;
 
   get running(): boolean {
     return isActive(this.status?.current_run);
@@ -117,9 +124,17 @@ class AppState {
     api.health().then((h) => (this.healthInfo = h), () => {});
     optional(api.session()).then((s) => (this.session = s), () => (this.session = undefined));
     setInterval(() => (this.now = new Date()), 15_000);
-    setInterval(() => void this.loadMachines(), MACHINES_MS);
+    // The list of other computers lists every group on the backup server: a tab in the
+    // background must not ask for it (it would keep a sleeping server awake). Back in
+    // front, an outdated list is asked for again.
+    // Checked every minute so that a list refreshed on return to the tab ages
+    // at most MACHINES_MS (plus a minute) before it is asked for again.
+    setInterval(() => void this.refreshMachinesIfDue(), 60_000);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") void this.poll();
+      if (document.visibilityState === "visible") {
+        void this.poll();
+        void this.refreshMachinesIfDue();
+      }
     });
     // The address printed by `nestegg ui` opened again in this tab: new session.
     window.addEventListener("hashchange", () => {
@@ -182,7 +197,7 @@ class AppState {
         void this.loadSnapshots(true);
       }
     }
-    if (typeof document !== "undefined" && document.visibilityState === "hidden" && !this.running) return;
+    if (hidden() && !this.running) return;
     // A 401 does not heal by waiting: the session ended. Polling resumes when a new
     // token arrives (hashchange) or the user retries.
     if (this.fatal?.kind === "unauthorized") return;
@@ -263,8 +278,15 @@ class AppState {
     }
   }
 
+  /** Ask for the other computers again when the list is outdated and the tab is in front. */
+  async refreshMachinesIfDue(now = Date.now()) {
+    if (hidden() || now - this.#machinesAt < MACHINES_MS) return;
+    await this.loadMachines();
+  }
+
   async loadMachines() {
     const id = ++this.#machinesId;
+    this.#machinesAt = Date.now();
     try {
       const machines = await optional(api.machines());
       if (id !== this.#machinesId) return;

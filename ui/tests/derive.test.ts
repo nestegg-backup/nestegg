@@ -219,6 +219,10 @@ describe("misc", () => {
   it("lists restorable archives", () => {
     expect(restorableArchives(["home.pxar.didx", "etc.pxar.didx", "index.json.blob", "client.log.blob"])).toEqual(["home.pxar", "etc.pxar"]);
     expect(restorableArchives(undefined)).toEqual([]);
+    // Split archives of metadata change detection: one archive, restored by its configured name.
+    expect(
+      restorableArchives(["home.ppxar.didx", "home.mpxar.didx", "inventory.mpxar.didx", "inventory.ppxar.didx", "index.json.blob"]),
+    ).toEqual(["home.pxar", "inventory.pxar"]);
   });
 });
 

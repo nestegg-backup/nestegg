@@ -231,6 +231,9 @@ export class HubState {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     if (this.phase !== "in") return;
+    // Every refresh asks the backup server for all groups. A hidden tab waits: the
+    // page refreshes as soon as it is in front again (`visibilitychange` in start()).
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     this.#timer = setTimeout(() => void this.refresh(), this.#fast > 0 ? POLL_FAST_MS : POLL_IDLE_MS);
   }
 

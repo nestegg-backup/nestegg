@@ -47,21 +47,42 @@ pub enum Outcome {
 pub fn listing_problems(files_json: &str, archives: &[String], encrypted: bool) -> Vec<String> {
     let mut problems = Vec::new();
     for archive in archives {
-        match crate::client::crypt_mode_for_archive(files_json, archive) {
-            None => {
-                if crate::client::size_for_archive(files_json, archive).is_some() {
-                    // Listed, but the listing has no crypt mode (older server).
-                    continue;
-                }
+        // Every part counts: a split archive with one unencrypted part is not
+        // encrypted.
+        let modes = crate::client::crypt_modes_for_archive(files_json, archive);
+        if modes.is_empty() {
+            if crate::client::size_for_archive(files_json, archive).is_none() {
                 problems.push(format!("{archive} is missing"));
+                continue;
             }
-            Some(mode) if encrypted && mode != "encrypt" => {
-                problems.push(format!("{archive} is not encrypted (crypt mode {mode})"));
-            }
-            Some(_) => {}
+            // Listed, but the listing has no crypt mode (older server).
+        } else if encrypted && let Some(mode) = modes.iter().find(|m| *m != "encrypt") {
+            problems.push(format!("{archive} is not encrypted (crypt mode {mode})"));
+        }
+        if let Some(part) = missing_split_part(files_json, archive) {
+            problems.push(format!("{archive} is incomplete: {part} is missing"));
         }
     }
     problems
+}
+
+/// A split archive (`metadata` change detection) is stored as two files; one
+/// without the other cannot be restored. Returns the missing part, if any.
+fn missing_split_part(files_json: &str, archive: &str) -> Option<String> {
+    let base = archive.strip_suffix(".pxar")?;
+    let names: Vec<String> = serde_json::from_str::<serde_json::Value>(files_json)
+        .ok()?
+        .as_array()?
+        .iter()
+        .filter_map(|f| f["filename"].as_str().map(String::from))
+        .collect();
+    let meta = format!("{base}.mpxar.didx");
+    let payload = format!("{base}.ppxar.didx");
+    match (names.contains(&meta), names.contains(&payload)) {
+        (true, false) => Some(format!("{base}.ppxar")),
+        (false, true) => Some(format!("{base}.mpxar")),
+        _ => None,
+    }
 }
 
 /// Regular files below `dir`, relative path → content.
@@ -298,6 +319,18 @@ mod tests {
             vec!["etc.pxar is not encrypted (crypt mode none)".to_string()]
         );
         assert!(listing_problems(json, &names(&["etc.pxar"]), false).is_empty());
+        let mixed = r#"[{"filename":"data.mpxar.didx","crypt-mode":"encrypt","size":1},
+            {"filename":"data.ppxar.didx","crypt-mode":"none","size":9}]"#;
+        assert_eq!(
+            listing_problems(mixed, &names(&["data.pxar"]), true),
+            vec!["data.pxar is not encrypted (crypt mode none)".to_string()]
+        );
+        // One part of a split archive alone cannot be restored.
+        let half = r#"[{"filename":"data.mpxar.didx","crypt-mode":"encrypt","size":1}]"#;
+        assert_eq!(
+            listing_problems(half, &names(&["data.pxar"]), true),
+            vec!["data.pxar is incomplete: data.ppxar is missing".to_string()]
+        );
         // Listing without crypt modes: presence is enough.
         assert!(
             listing_problems(

@@ -180,6 +180,30 @@ pub fn parse_archive_stats(line: &str) -> Option<ArchiveStats> {
     })
 }
 
+/// Name of the archive as nestegg configures it: in `metadata` change
+/// detection mode the client stores and reports `home.pxar` as two parts,
+/// `home.mpxar` (metadata) and `home.ppxar` (payload).
+pub fn configured_archive_name(name: &str) -> std::borrow::Cow<'_, str> {
+    match name
+        .strip_suffix(".mpxar")
+        .or_else(|| name.strip_suffix(".ppxar"))
+    {
+        Some(base) => format!("{base}.pxar").into(),
+        None => name.into(),
+    }
+}
+
+/// Total size of the configured archive `name` (e.g. `home.pxar`) from the
+/// client's summary lines; the two parts of a split archive are added up.
+pub fn archive_total_bytes(stats: &[ArchiveStats], name: &str) -> Option<u64> {
+    let parts: Vec<u64> = stats
+        .iter()
+        .filter(|s| configured_archive_name(&s.name) == name)
+        .filter_map(|s| s.total_bytes)
+        .collect();
+    (!parts.is_empty()).then(|| parts.iter().sum())
+}
+
 pub fn parse_size(s: &str) -> Option<u64> {
     let mut parts = s.split_whitespace();
     let number: f64 = parts.next()?.parse().ok()?;
@@ -539,6 +563,25 @@ pub fn crypt_modes_for_archive(json: &str, archive: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether `catalog dump` needs the key, from the JSON of `snapshot files`.
+/// A snapshot whose archives are all split (`metadata` change detection) has
+/// no `catalog.pcat1` file: the client reads the catalog from the `.mpxar`
+/// parts instead, which are encrypted like the data.
+pub fn catalog_needs_key(files_json: &str) -> bool {
+    if let Some(mode) = crypt_mode_for_archive(files_json, "catalog.pcat1.didx") {
+        return mode != "none";
+    }
+    let Ok(Value::Array(files)) = serde_json::from_str::<Value>(files_json) else {
+        return false;
+    };
+    files.iter().any(|f| {
+        f["filename"]
+            .as_str()
+            .is_some_and(|n| n.ends_with(".mpxar.didx"))
+            && f["crypt-mode"].as_str().is_some_and(|m| m != "none")
+    })
+}
+
 /// Find the crypt mode of `archive` (e.g. `home.pxar`) in the JSON of
 /// `snapshot files`. Split archives (`home.mpxar`/`home.ppxar`) count too.
 pub fn crypt_mode_for_archive(json: &str, archive: &str) -> Option<String> {
@@ -781,8 +824,7 @@ impl<'a> Client<'a> {
     /// Write the catalog of `snapshot` to `out` (see [`crate::catalog`]).
     pub fn catalog_dump(&self, snapshot: &str, out: &Path) -> Result<()> {
         let files = self.snapshot_files(snapshot)?;
-        let needs_key =
-            crypt_mode_for_archive(&files, "catalog.pcat1.didx").is_some_and(|m| m != "none");
+        let needs_key = catalog_needs_key(&files);
         let mut fds = FdPassing::new();
         let mut cmd = self.command(&mut fds)?;
         cmd.args(["catalog", "dump", snapshot]);
@@ -1879,6 +1921,46 @@ mod tests {
         assert!(parse_archive_stats("Starting backup").is_none());
         assert_eq!(parse_size("0 B"), Some(0));
         assert_eq!(parse_size("2 lightyears"), None);
+    }
+
+    #[test]
+    fn catalog_key_for_split_archives_without_catalog_file() {
+        // Real `snapshot files` of an encrypted `metadata` mode snapshot.
+        let split = r#"[{"crypt-mode":"encrypt","filename":"home.ppxar.didx","size":100070},
+            {"crypt-mode":"encrypt","filename":"home.mpxar.didx","size":671},
+            {"crypt-mode":"sign-only","filename":"index.json.blob","size":476}]"#;
+        assert!(catalog_needs_key(split));
+        let plain = r#"[{"crypt-mode":"none","filename":"home.mpxar.didx","size":1},
+            {"crypt-mode":"none","filename":"index.json.blob","size":1}]"#;
+        assert!(!catalog_needs_key(plain));
+        let legacy = r#"[{"crypt-mode":"encrypt","filename":"catalog.pcat1.didx","size":1},
+            {"crypt-mode":"encrypt","filename":"home.pxar.didx","size":1}]"#;
+        assert!(catalog_needs_key(legacy));
+        let legacy_plain = r#"[{"crypt-mode":"none","filename":"catalog.pcat1.didx","size":1}]"#;
+        assert!(!catalog_needs_key(legacy_plain));
+    }
+
+    #[test]
+    fn split_archive_stats_add_up_to_the_configured_archive() {
+        // Real lines of a `metadata` mode run (client 4.2).
+        let stats: Vec<_> = [
+            "home.ppxar: reused 97.725 KiB from previous snapshot for unchanged files (1 chunks)",
+            "home.ppxar: had to backup 59 B of 97.782 KiB (compressed 147 B) in 0.00 s (average 87.563 KiB/s)",
+            "home.mpxar: had to backup 671 B of 671 B (compressed 308 B) in 0.00 s (average 1.021 MiB/s)",
+            "etc.pxar: had to backup 1 KiB of 2 KiB in 0.01 s",
+        ]
+        .iter()
+        .filter_map(|l| parse_archive_stats(l))
+        .collect();
+        assert_eq!(stats.len(), 3);
+        assert_eq!(
+            archive_total_bytes(&stats, "home.pxar"),
+            Some(parse_size("97.782 KiB").unwrap() + 671)
+        );
+        assert_eq!(archive_total_bytes(&stats, "etc.pxar"), Some(2048));
+        assert_eq!(archive_total_bytes(&stats, "root.pxar"), None);
+        assert_eq!(configured_archive_name("home.mpxar"), "home.pxar");
+        assert_eq!(configured_archive_name("system.pxar"), "system.pxar");
     }
 
     #[test]

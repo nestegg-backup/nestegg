@@ -485,15 +485,24 @@ fn choose_settings(found: &[FoundSettings]) -> Result<Option<&FoundSettings>> {
     }
 }
 
+/// Stored size of the system archive; a split archive (decision 0038) counts
+/// both parts.
 fn system_archive_bytes(snaps: &[crate::client::SnapshotInfo], snapshot: &str) -> Option<u64> {
-    let name = format!("{}.pxar.didx", crate::layout::SYSTEM_ARCHIVE);
-    snaps
+    let base = crate::layout::SYSTEM_ARCHIVE;
+    let names = [
+        format!("{base}.pxar.didx"),
+        format!("{base}.mpxar.didx"),
+        format!("{base}.ppxar.didx"),
+    ];
+    let parts: Vec<u64> = snaps
         .iter()
         .find(|s| s.snapshot == snapshot)?
         .archive_bytes
         .iter()
-        .find(|(f, _)| *f == name)
+        .filter(|(f, _)| names.contains(f))
         .map(|(_, b)| *b)
+        .collect();
+    (!parts.is_empty()).then(|| parts.iter().sum())
 }
 
 fn target(disk: &Disk, uefi: bool, archive_bytes: Option<u64>) -> Target {
@@ -1272,6 +1281,33 @@ fn type_key() -> Result<Option<Secret>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_archive_size_adds_up_split_parts() {
+        let snap = |files: &[(&str, u64)]| crate::client::SnapshotInfo {
+            key_fingerprint: None,
+            time: "2026-11-20T00:00:00Z".into(),
+            snapshot: "host/pc/2026-11-20T00:00:00Z".into(),
+            size_bytes: None,
+            archives: Vec::new(),
+            encrypted: None,
+            verified: None,
+            protected: false,
+            comment: None,
+            archive_bytes: files.iter().map(|(n, b)| (n.to_string(), *b)).collect(),
+            crypt_modes: Vec::new(),
+        };
+        let id = "host/pc/2026-11-20T00:00:00Z";
+        let legacy = [snap(&[("system.pxar.didx", 100), ("home.pxar.didx", 7)])];
+        assert_eq!(system_archive_bytes(&legacy, id), Some(100));
+        let split = [snap(&[
+            ("system.mpxar.didx", 3),
+            ("system.ppxar.didx", 97),
+            ("home.ppxar.didx", 7),
+        ])];
+        assert_eq!(system_archive_bytes(&split, id), Some(100));
+        assert_eq!(system_archive_bytes(&[snap(&[])], id), None);
+    }
 
     #[test]
     fn the_network_overview_is_printable_and_empty_means_no_connection() {
